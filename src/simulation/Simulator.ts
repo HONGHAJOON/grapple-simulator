@@ -6,9 +6,11 @@ const orange=mat(0xe77d24),dark=mat(0x303a40),steel=mat(0x82939b),white=mat(0xdc
 function box(parent:T.Object3D,x:number,y:number,z:number,w:number,h:number,d:number,m:T.Material){const o=new T.Mesh(new T.BoxGeometry(w,h,d),m);o.position.set(x,y,z);o.castShadow=true;o.receiveShadow=true;parent.add(o);return o;}
 function group(parent:T.Object3D,x=0,y=0,z=0){const g=new T.Group();g.position.set(x,y,z);parent.add(g);return g;}
 function beam(parent:T.Object3D,a:T.Vector3,b:T.Vector3,r:number,m:T.Material){const v=b.clone().sub(a);const o=new T.Mesh(new T.CylinderGeometry(r,r,v.length(),8),m);o.position.copy(a).add(b).multiplyScalar(.5);o.quaternion.setFromUnitVectors(new T.Vector3(0,1,0),v.normalize());parent.add(o);return o;}
-type Waste={mesh:T.Mesh,halfSize:T.Vector3,fallSpeed:number,held:boolean,loaded:boolean,offset:T.Vector3};
+type Waste={mesh:T.Mesh,halfSize:T.Vector3,fallSpeed:number,held:boolean,loaded:boolean,offset:T.Vector3,yawOffset:number};
 type Axis='x'|'y'|'z';
 const collisionAxes:Axis[]=['x','y','z'];
+const wasteSize=new T.Vector3(.43,.42,.56);
+const up=new T.Vector3(0,1,0);
 const bedTop=1.19;
 const truckWidthScale=1.22;
 const truckLengthScale=1.15;
@@ -49,9 +51,9 @@ export class Simulator{
  private resize(){const w=this.host.clientWidth,h=this.host.clientHeight;if(!w||!h)return;this.renderer.setSize(w,h,false);this.camera.aspect=w/h;this.camera.updateProjectionMatrix();}
  private down=(e:PointerEvent)=>{if(this.dragging!==null)return;this.dragging=e.pointerId;this.lastX=e.clientX;this.lastY=e.clientY;this.renderer.domElement.setPointerCapture(e.pointerId);};private move=(e:PointerEvent)=>{if(e.pointerId!==this.dragging)return;this.yaw=clamp(this.yaw-(e.clientX-this.lastX)*.005,-2.5,2.5);this.pitch=clamp(this.pitch-(e.clientY-this.lastY)*.005,-1.25,.55);this.lastX=e.clientX;this.lastY=e.clientY;};private up=(e:PointerEvent)=>{if(e.pointerId===this.dragging)this.dragging=null;};
  centerView(){this.yaw=.30;this.pitch=-.17;}
- reset(){this.angles=[0,deg(48),deg(-65),.6,0,1];this.rates.fill(0);this.inputs.fill(0);this.centerView();for(const w of this.waste){this.scene.remove(w.mesh);w.mesh.geometry.dispose();}this.waste=[];for(let i=0;i<12;i++){const mesh=box(this.scene,3.2+(i%4)*.65,.23,2.2+Math.floor(i/4)*.7,.43,.42,.56,i%3===0?steel:wood);mesh.rotation.y=i*.71;this.waste.push({
-   mesh,halfSize:new T.Box3().setFromObject(mesh).getSize(new T.Vector3()).multiplyScalar(.5),
-   fallSpeed:0,held:false,loaded:false,offset:new T.Vector3()
+ reset(){this.angles=[0,deg(48),deg(-65),.6,0,1];this.rates.fill(0);this.inputs.fill(0);this.centerView();for(const w of this.waste){this.scene.remove(w.mesh);w.mesh.geometry.dispose();}this.waste=[];for(let i=0;i<12;i++){const mesh=box(this.scene,3.2+(i%4)*.65,.23,2.2+Math.floor(i/4)*.7,wasteSize.x,wasteSize.y,wasteSize.z,i%3===0?steel:wood);mesh.rotation.y=i*.71;this.waste.push({
+   mesh,halfSize:this.wasteHalfSize(mesh.rotation.y),
+   fallSpeed:0,held:false,loaded:false,offset:new T.Vector3(),yawOffset:0
  });}this.report(0);}
  private loop=(now:number)=>{const dt=Math.min((now-(this.last||now))/1000,.035);this.last=now;if(!this.paused)this.update(dt);this.renderer.render(this.scene,this.camera);this.frame=requestAnimationFrame(this.loop);};
  private update(dt:number){
@@ -75,7 +77,7 @@ export class Simulator{
    this.camera.rotation.order='YXZ';
    this.camera.rotation.y=Math.PI+this.yaw;
    this.camera.rotation.x=this.pitch;
-   this.updateWaste(this.claw.position.clone().add(new T.Vector3(0,-.62,0)),this.angles[5],dt);
+   this.updateWaste(this.claw.position.clone().add(new T.Vector3(0,-.62,0)),this.angles[0]+this.angles[4],this.angles[5],dt);
  }
 
  private applyCranePose(){
@@ -117,6 +119,25 @@ export class Simulator{
    this.obstacles.push(new T.Box3().setFromObject(mesh));
  }
 
+ private wasteHalfSize(yaw:number){
+   const c=Math.abs(Math.cos(yaw)),s=Math.abs(Math.sin(yaw));
+   return new T.Vector3(wasteSize.x*c+wasteSize.z*s,wasteSize.y,wasteSize.x*s+wasteSize.z*c).multiplyScalar(.5);
+ }
+
+ private rotateWaste(waste:Waste,yaw:number){
+   if(yaw===waste.mesh.rotation.y)return;
+   const half=this.wasteHalfSize(yaw);
+   const position=waste.mesh.position;
+   const overlaps=(min:T.Vector3,max:T.Vector3)=>collisionAxes.every(axis=>
+     position[axis]+half[axis]>min[axis]+1e-6 && position[axis]-half[axis]<max[axis]-1e-6);
+   // Keep the current angle while turning would push the piece into something.
+   if(this.obstacles.some(obstacle=>overlaps(obstacle.min,obstacle.max)))return;
+   if(this.waste.some(other=>other!==waste && overlaps(
+     other.mesh.position.clone().sub(other.halfSize),other.mesh.position.clone().add(other.halfSize))))return;
+   waste.mesh.rotation.y=yaw;
+   waste.halfSize.copy(half);
+ }
+
  private moveWaste(waste:Waste,axis:Axis,delta:number){
    const position=waste.mesh.position;
    const half=waste.halfSize;
@@ -151,18 +172,21 @@ export class Simulator{
    return limit;
  }
 
- private updateWaste(center:T.Vector3,opening:number,dt:number){
+ private updateWaste(center:T.Vector3,clawYaw:number,opening:number,dt:number){
    let loaded=0;
    for(const waste of this.waste){
      const position=waste.mesh.position;
      if(waste.held && opening>.58)waste.held=false;
-     if(!waste.held && !waste.loaded && opening<.32 && this.inputs[5]<0 && position.distanceTo(center)<.72){
+     if(!waste.held && opening<.32 && this.inputs[5]<0 && position.distanceTo(center)<.72){
        waste.held=true;
        waste.fallSpeed=0;
-       waste.offset.copy(position).sub(center);
+       // Store the grip in claw space so the piece turns with the claw.
+       waste.offset.copy(position).sub(center).applyAxisAngle(up,-clawYaw);
+       waste.yawOffset=waste.mesh.rotation.y-clawYaw;
      }
      if(waste.held){
-       const target=center.clone().add(waste.offset);
+       const target=waste.offset.clone().applyAxisAngle(up,clawYaw).add(center);
+       this.rotateWaste(waste,clawYaw+waste.yawOffset);
        for(const axis of collisionAxes)this.moveWaste(waste,axis,target[axis]-position[axis]);
        waste.held=position.distanceTo(target)<.72;
        waste.loaded=false;
